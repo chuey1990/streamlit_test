@@ -169,7 +169,7 @@ def convert_with_libreoffice(extension: str, content: bytes) -> bytes:
         source_path.write_bytes(content)
 
         try:
-            subprocess.run(
+            conversion_result = subprocess.run(
                 [
                     converter,
                     "--headless",
@@ -197,8 +197,25 @@ def convert_with_libreoffice(extension: str, content: bytes) -> bytes:
             raise OfficeConversionError(message) from error
 
         if not pdf_path.is_file():
-            raise OfficeConversionError(
+            generated_pdfs = [
+                path
+                for path in Path(directory).iterdir()
+                if path.is_file() and path.suffix.lower() == ".pdf"
+            ]
+            if len(generated_pdfs) == 1:
+                pdf_path = generated_pdfs[0]
+
+        if not pdf_path.is_file():
+            details = (
+                conversion_result.stderr or conversion_result.stdout or ""
+            ).strip()
+            message = (
                 f"LibreOffice did not create a PDF preview for this {extension} file."
+            )
+            if details:
+                message = f"{message} LibreOffice output: {details}"
+            raise OfficeConversionError(
+                message
             )
         return pdf_path.read_bytes()
 
