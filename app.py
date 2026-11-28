@@ -1,6 +1,9 @@
 import base64
 import html
 import mimetypes
+import shutil
+import subprocess
+import sys
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
@@ -71,6 +74,12 @@ def is_video_file(name: str, mime_type: str) -> bool:
 
 def convert_office_document_to_pdf(name: str, content: bytes) -> bytes:
     extension = Path(name).suffix.lower()
+    if sys.platform == "win32":
+        return convert_with_microsoft_office(extension, content)
+    return convert_with_libreoffice(extension, content)
+
+
+def convert_with_microsoft_office(extension: str, content: bytes) -> bytes:
     try:
         import pythoncom
         import pywintypes
@@ -140,6 +149,56 @@ def convert_office_document_to_pdf(name: str, content: bytes) -> bytes:
         if not pdf_path.is_file():
             raise OfficeConversionError(
                 f"Microsoft Office did not create a PDF preview for this {extension} file."
+            )
+        return pdf_path.read_bytes()
+
+
+def convert_with_libreoffice(extension: str, content: bytes) -> bytes:
+    converter = shutil.which("libreoffice") or shutil.which("soffice")
+    if converter is None:
+        raise OfficeConversionError(
+            "LibreOffice is not installed. For Streamlit Community Cloud, add "
+            "`libreoffice-writer` and `libreoffice-calc` to packages.txt, then "
+            "reboot the app."
+        )
+
+    with TemporaryDirectory() as directory:
+        source_path = Path(directory) / f"uploaded{extension}"
+        pdf_path = Path(directory) / "uploaded.pdf"
+        profile_path = Path(directory) / "libreoffice-profile"
+        source_path.write_bytes(content)
+
+        try:
+            subprocess.run(
+                [
+                    converter,
+                    "--headless",
+                    f"-env:UserInstallation={profile_path.as_uri()}",
+                    "--convert-to",
+                    "pdf",
+                    "--outdir",
+                    directory,
+                    str(source_path),
+                ],
+                check=True,
+                capture_output=True,
+                text=True,
+                timeout=120,
+            )
+        except subprocess.TimeoutExpired as error:
+            raise OfficeConversionError(
+                f"LibreOffice timed out while rendering this {extension} file."
+            ) from error
+        except subprocess.CalledProcessError as error:
+            details = (error.stderr or error.stdout or "").strip()
+            message = f"LibreOffice could not render this {extension} file."
+            if details:
+                message = f"{message} {details}"
+            raise OfficeConversionError(message) from error
+
+        if not pdf_path.is_file():
+            raise OfficeConversionError(
+                f"LibreOffice did not create a PDF preview for this {extension} file."
             )
         return pdf_path.read_bytes()
 
@@ -267,7 +326,7 @@ else:
     elif Path(filename).suffix.lower() in DOCUMENT_EXTENSIONS:
         document_bytes = uploaded_file.getvalue()
         if Path(filename).suffix.lower() in OFFICE_EXTENSIONS:
-            with st.spinner("Rendering document with Microsoft Office..."):
+            with st.spinner("Rendering document preview..."):
                 try:
                     document_bytes = convert_office_document_to_pdf(
                         filename, document_bytes
